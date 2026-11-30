@@ -43,17 +43,17 @@ cat > "$PLIST" <<PL
   <key>ProgramArguments</key>
   <array><string>$DEST/Contents/MacOS/AIQuotaBar</string></array>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>KeepAlive</key>
+  <dict><key>SuccessfulExit</key><false/></dict>
 </dict></plist>
 PL
 
 launchctl bootout "gui/$UID_NUM" "$PLIST" >/dev/null 2>&1 || true
 launchctl bootstrap "gui/$UID_NUM" "$PLIST" >/dev/null 2>&1 || true
 
-# 重启应用使新版本生效
-killall AIQuotaBar >/dev/null 2>&1 || true
+# 重启应用使新版本生效（交给 launchd，避免再 prompt 出第二个实例）
+launchctl kickstart -k "gui/$UID_NUM/com.local.aiquotabar" >/dev/null 2>&1 || true
 sleep 1
-open "$DEST" >/dev/null 2>&1 || true
 
 echo "installed: $DEST (+ launch at login)"
 echo "config:    $SUPPORT/config.json"
