@@ -111,5 +111,8 @@ print("summary sample:", s)
 check("fmt money", A.fmt_money(12.345, "CNY") == "¥12.35")
 check("fmt remains", A.fmt_remains(7345) == "2h02m", A.fmt_remains(7345))
 check("bar text", "█" in A.bar_text(50) and "50%" in A.bar_text(50))
+# 百炼控制台给的是「已用 4.19%」，菜单里要按剩余取整显示 96%，两家共用同一进度条
+check("bar text rounds remain", "96%" in A.bar_text(100 - 4.19), A.bar_text(100 - 4.19))
+check("bar text unknown", "--" in A.bar_text(None))
 
 print("\nALL %d CHECKS PASSED" % len(PASS))

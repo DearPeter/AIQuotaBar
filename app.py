@@ -37,6 +37,9 @@ APP_NAME = "AIQuotaBar"
 APP_TITLE = "额度条"
 BUNDLE_ID = "com.local.aiquotabar"
 
+# 菜单内配额行的固定标签列宽（pt）：百炼 / MiniMax 两节的进度条都从这一列开始
+LABEL_COL_PT = 46.0
+
 # ---------------------------------------------------------------- paths
 def app_support_dir() -> str:
     base = os.environ.get("HOME", ".")
@@ -895,9 +898,9 @@ def fmt_remains(seconds):
 def bar_text(pct, width=10):
     if pct is None:
         return "░" * width + " --"
-    p = max(0, min(100, pct))
+    p = max(0.0, min(100.0, float(pct)))
     filled = int(round(p / 100 * width))
-    return "█" * filled + "░" * (width - filled) + " %3d%%" % p
+    return "█" * filled + "░" * (width - filled) + " %3d%%" % int(round(p))
 
 
 def color_for_pct(pct):
@@ -1146,6 +1149,44 @@ class AppDelegate(NSObject):
                 [(left, left_font or ui_font(13.0), NSColor.labelColor()),
                  ("   " + right, mono_font(12.0), color or NSColor.labelColor())])))
 
+        # 以下两个 helper 是「统一风格」的唯一入口：百炼与 MiniMax 的配额行都走
+        # quota_row()，套餐/模型名都走 subhead()，避免两边各写一套渲染逻辑。
+
+        def subhead(text):
+            """节内的套餐 / 模型名标题（两家同款：13pt 加粗 + 主文字色）"""
+            if not text:
+                return
+            menu.addItem_(make_menu_item("", attributed=attr_text(
+                [(text, ui_font(13.0, True), NSColor.labelColor())])))
+
+        def quota_row(label, pct, tail=""):
+            """统一配额行：标签 | 固定制表位列 | 剩余额度进度条 | 重置/明细尾注"""
+            from Foundation import NSRange
+            from AppKit import (
+                NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSTextTab,
+            )
+            # 标签中英混排（「本月」vs「5 小时」）宽度天然不同，用固定制表位
+            # 而不是补空格，才能让两家的进度条起点严格对齐。
+            st = NSMutableParagraphStyle.alloc().init()
+            st.setTabStops_([NSTextTab.alloc().initWithTextAlignment_location_options_(
+                0, LABEL_COL_PT, {})])
+            st.setDefaultTabInterval_(LABEL_COL_PT)
+            s = attr_text([
+                ("  " + label + "\t", ui_font(12.5), NSColor.secondaryLabelColor()),
+                (bar_text(pct), mono_font(11.5), color_for_pct(pct)),
+                (("   " + tail) if tail else "", mono_font(11.0), NSColor.secondaryLabelColor()),
+            ])
+            s.addAttribute_value_range_(NSParagraphStyleAttributeName, st,
+                                        NSRange(0, s.length()))
+            menu.addItem_(make_menu_item("", attributed=s))
+
+        def hint(text):
+            """节底部的小字说明（同款 tertiary 11pt，首行缩进与配额标签对齐）"""
+            if not text:
+                return
+            menu.addItem_(make_menu_item("", attributed=attr_text(
+                [("  " + text, ui_font(11.0), NSColor.tertiaryLabelColor())])))
+
         # DeepSeek
         ds = p.get("deepseek")
         sec("DeepSeek 余额")
@@ -1172,56 +1213,39 @@ class AppDelegate(NSObject):
             kv("查询失败", bl.get("error", "?")[:40], NSColor.systemRedColor())
             kv("提示", "点下方「重新登录百炼」一键授权", NSColor.systemOrangeColor())
         elif bl.get("source") == "console":
+            head = []
+            if bl.get("spec"):
+                head.append(str(bl["spec"]))
+            if bl.get("remainingDays") is not None:
+                head.append("剩 %s 天" % bl["remainingDays"])
+            subhead(" · ".join(head))
             for w in (bl.get("windows") or []):
-                pc = w.get("percent")
                 pcv = w.get("percentRaw")
                 if pcv is None:
-                    pcv = pc
-                if pcv is None:
-                    txt = "不限/—"
-                else:
-                    used_txt = ("%.1f%%" % pcv) if pcv < 10 else ("%d%%" % round(pcv))
-                    rem = 100.0 - pcv
-                    rem_txt = ("%.1f%%" % rem) if rem < 10 else ("%d%%" % round(rem))
-                    txt = "已用 %s · 剩 %s" % (used_txt, rem_txt)
-                rt = fmt_until(w.get("resetTime"))
-                if rt and pcv is not None:
-                    txt += " · " + rt
-                kv(w.get("label", "额度"), txt,
-                   color_for_pct(100 - pcv) if pcv is not None else None)
-            tail = []
-            if bl.get("spec"):
-                tail.append(str(bl["spec"]))
-            if bl.get("remainingDays") is not None:
-                tail.append("剩 %s 天" % bl["remainingDays"])
-            if tail:
-                kv("订阅", " · ".join(tail), NSColor.secondaryLabelColor())
+                    pcv = w.get("percent")
+                pct = None if pcv is None else (100.0 - float(pcv))
+                quota_row(w.get("label", "额度"), pct, fmt_until(w.get("resetTime")))
+            hint("数据来自百炼控制台 · 额度按套餐周期重置")
         elif bl.get("source") == "token-plan":
             v5 = bl.get("per5HourPercentage")
             vw = bl.get("per1WeekPercentage")
-            s5 = "已用 %d%% · 剩 %d%%" % (v5, 100 - v5) if v5 is not None else "不限/—"
-            r5 = fmt_until(bl.get("per5HourResetTime"))
-            if r5 and v5 is not None:
-                s5 += " · " + r5
-            sw = "已用 %d%% · 剩 %d%%" % (vw, 100 - vw) if vw is not None else "不限/—"
-            rw = fmt_until(bl.get("per1WeekResetTime"))
-            if rw and vw is not None:
-                sw += " · " + rw
-            kv("5小时", s5, color_for_pct(100 - v5) if v5 is not None else None)
-            kv("7天  ", sw, color_for_pct(100 - vw) if vw is not None else None)
+            quota_row("5 小时", None if v5 is None else 100.0 - v5,
+                      fmt_until(bl.get("per5HourResetTime")))
+            quota_row("7 天", None if vw is None else 100.0 - vw,
+                      fmt_until(bl.get("per1WeekResetTime")))
+            hint("数据来自 bl CLI · 滚动窗口口径")
         else:
             def row(name, w):
                 if not w:
-                    kv(name, "—")
+                    quota_row(name, None, "")
                     return
                 u = w.get("used"); t = w.get("total"); pc = w.get("percentage")
-                if u is not None and t is not None:
-                    kv(name, "%s / %s · %d%%" % (_ic(u), _ic(t), pc or 0), color_for_pct(100 - (pc or 0)))
-                else:
-                    kv(name, ("%d%%" % pc) if pc is not None else "—", color_for_pct(100 - pc) if pc is not None else None)
-            row("5小时", bl.get("per5Hour"))
-            row("1周  ", bl.get("perWeek"))
-            row("月额  ", bl.get("perBillMonth"))
+                pct = None if pc is None else (100.0 - float(pc))
+                tail = "%s / %s" % (_ic(u), _ic(t)) if (u is not None and t is not None) else ""
+                quota_row(name, pct, tail)
+            row("5 小时", bl.get("per5Hour"))
+            row("7 天", bl.get("perWeek"))
+            row("本月", bl.get("perBillMonth"))
         menu.addItem_(NSMenuItem.separatorItem())
 
         # MiniMax
@@ -1235,28 +1259,13 @@ class AppDelegate(NSObject):
             rows = mx.get("rows") or []
             if not rows:
                 kv("无套餐数据", "可能未订阅 Token Plan")
-
-            def mx_quota(label, pct, tail):
-                menu.addItem_(make_menu_item("", attributed=attr_text([
-                    ("   " + label + " ", ui_font(12.5), NSColor.secondaryLabelColor()),
-                    (bar_text(pct), mono_font(11.5), color_for_pct(pct)),
-                    (("  " + tail) if tail else "", mono_font(11.0), NSColor.secondaryLabelColor()),
-                ])))
-
             for r in rows:
                 rp = r.get("remainPercent")      # 5 小时窗口剩余
                 wp = r.get("weeklyPercent")      # 周额度剩余（图片/视频只扣这个）
-                name = r.get("model", "?")
-                plan = mx.get("plan")
-                title = name + ("  ·  " + plan if plan else "")
-                head = NSMenuItem.alloc().init()
-                head.setAttributedTitle_(attr_text([
-                    (title, ui_font(13.0, True), NSColor.labelColor()),
-                ]))
-                menu.addItem_(head)
+                subhead(" · ".join([str(x) for x in (r.get("model", "?"), mx.get("plan")) if x]))
                 iend = fmt_until(r.get("intervalEnd")) or fmt_dur(r.get("remainsTime"))
-                mx_quota("5 小时", rp, iend)
-                mx_quota("本周　", wp, fmt_until(r.get("weeklyEnd")))
+                quota_row("5 小时", rp, iend)
+                quota_row("本周", wp, fmt_until(r.get("weeklyEnd")))
             cr = mx.get("credit") or {}
             if not isinstance(cr, dict):
                 cr = {}
@@ -1271,19 +1280,11 @@ class AppDelegate(NSObject):
                     tail_c.append(fmt_int(rem_c))
                 if cr.get("expire"):
                     tail_c.append("%s 到期" % fmt_date(cr.get("expire")))
-                menu.addItem_(make_menu_item("", attributed=attr_text([
-                    ("   积分　", ui_font(12.5), NSColor.secondaryLabelColor()),
-                    (bar_text(pct_c), mono_font(11.5),
-                     color_for_pct(pct_c) if pct_c is not None else NSColor.labelColor()),
-                    ("  " + " · ".join(tail_c), mono_font(11.0), NSColor.secondaryLabelColor()),
-                ])))
+                quota_row("积分", pct_c, " · ".join(tail_c))
             elif cr.get("error"):
                 kv("积分", cr.get("error")[:40], NSColor.systemOrangeColor())
             if rows:
-                menu.addItem_(make_menu_item("", attributed=attr_text([
-                    ("   图片/视频只扣周额度，5 小时窗口只算文本与 agent",
-                     ui_font(11.0), NSColor.tertiaryLabelColor()),
-                ])))
+                hint("图片/视频只扣周额度，5 小时窗口只算文本与 agent")
         menu.addItem_(NSMenuItem.separatorItem())
 
         # footer
