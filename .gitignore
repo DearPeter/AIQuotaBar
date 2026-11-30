@@ -1,0 +1,16 @@
+# 构建产物
+build/
+
+# 运行期状态与凭据
+config.json
+*.log
+snapshot.json
+*.bak
+*.bak-*
+
+# Python
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
